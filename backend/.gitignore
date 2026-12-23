@@ -1,0 +1,19 @@
+# Python virtual environment
+.venv/
+
+# Environment variables
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Uploaded PDF files
+uploads/
+
+# FAISS generated files
+faiss_index/
+
+# Testing and editor files
+.pytest_cache/
+.vscode/
