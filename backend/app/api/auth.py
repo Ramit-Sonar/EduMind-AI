@@ -1,12 +1,29 @@
-
-from datetime import datetime, timezone
-
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Request,
+    Response,
+    status
+)
 
 from app.config import settings
-from app.schemas.auth import RegisterRequest, LoginRequest, UserResponse
-from app.repositories.users import create_user, get_user_by_email
-from app.repositories.sessions import create_session, delete_session
+
+from app.schemas.auth import (
+    RegisterRequest,
+    LoginRequest
+)
+
+from app.repositories.users import (
+    create_user,
+    get_user_by_email
+)
+
+from app.repositories.sessions import (
+    create_session,
+    delete_session
+)
+
 from app.security import (
     hash_password,
     verify_password,
@@ -16,28 +33,27 @@ from app.security import (
 )
 
 
-router = APIRouter(prefix="/api", tags=["Authentication"])
+router = APIRouter(
+    prefix="/api",
+    tags=["Authentication"]
+)
 
+
+# Convert MongoDB user document into public response.
 
 def public_user(user):
-    """
-    Convert a MongoDB user document into safe public data.
-    """
-
-    created_at = user["createdAt"]
 
     return {
         "id": str(user["_id"]),
         "fullName": user["fullName"],
         "email": user["email"],
-        "createdAt": created_at.isoformat()
+        "createdAt": user["createdAt"].isoformat()
     }
 
 
+# Set HTTP-only session cookie.
+
 def set_session_cookie(response: Response, token: str):
-    """
-    Send the session token through a secure browser cookie.
-    """
 
     response.set_cookie(
         key=settings.session_cookie_name,
@@ -51,11 +67,8 @@ def set_session_cookie(response: Response, token: str):
 
 
 # REGISTER
-@router.post(
-    "/auth/register",
-    response_model=UserResponse,
-    status_code=status.HTTP_201_CREATED
-)
+
+@router.post("/auth/register", status_code=status.HTTP_201_CREATED)
 async def register(
     data: RegisterRequest,
     request: Request,
@@ -64,56 +77,58 @@ async def register(
 
     db = request.app.state.db
 
-    email = str(data.email).strip().lower()
+    normalized_email = data.email.strip().lower()
 
-    # Check whether email is already registered
-    existing_user = await get_user_by_email(db, email)
-
-    if existing_user:
-        raise HTTPException(
-            status_code=409,
-            detail="Email is already registered"
-        )
-
-    # Hash the password before storing it
-    password_hash = hash_password(data.password)
-
-    # Create the user in MongoDB
-    user = await create_user(
-        db=db,
-        full_name=data.fullName.strip(),
-        email=email,
-        password_hash=password_hash
+    existing_user = await get_user_by_email(
+        db,
+        normalized_email
     )
 
-    # Handle duplicate email safely, including concurrent requests
-    if user is None:
+    if existing_user:
+
         raise HTTPException(
-            status_code=409,
+            status_code=status.HTTP_409_CONFLICT,
             detail="Email is already registered"
         )
 
-    # Create a login session after successful registration
+    password_hash = hash_password(data.password)
+
+    user = await create_user(
+        db,
+        data.fullName,
+        normalized_email,
+        password_hash
+    )
+
+    if not user:
+
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email is already registered"
+        )
+
     token = create_session_token()
+
     token_digest = hash_session_token(token)
 
     await create_session(
-        db=db,
-        user_id=user["_id"],
-        token_digest=token_digest,
-        ttl_days=settings.session_ttl_days
+        db,
+        user["_id"],
+        token_digest,
+        settings.session_ttl_days
     )
 
     set_session_cookie(response, token)
 
-    return public_user(user)
+    return {
+        "message": "Registration successful",
+        "user": public_user(user)
+    }
 
 
 # LOGIN
-@router.post(
-    "/auth/login",
-    response_model=UserResponse
-)
+
+@router.post("/auth/login")
 async def login(
     data: LoginRequest,
     request: Request,
@@ -122,52 +137,61 @@ async def login(
 
     db = request.app.state.db
 
-    email = str(data.email).strip().lower()
+    user = await get_user_by_email(
+        db,
+        data.email
+    )
 
-    user = await get_user_by_email(db, email)
-
-    # Use the same message for an unknown email or wrong password
     if not user or not verify_password(
         data.password,
         user["passwordHash"]
     ):
+
         raise HTTPException(
-            status_code=401,
+            status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password"
         )
 
-    # Generate a new session
     token = create_session_token()
+
     token_digest = hash_session_token(token)
 
     await create_session(
-        db=db,
-        user_id=user["_id"],
-        token_digest=token_digest,
-        ttl_days=settings.session_ttl_days
+        db,
+        user["_id"],
+        token_digest,
+        settings.session_ttl_days
     )
 
     set_session_cookie(response, token)
 
-    return public_user(user)
+    return {
+        "message": "Login successful",
+        "user": public_user(user)
+    }
 
 
 # LOGOUT
-@router.post("/auth/logout", status_code=204)
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(
-    request: Request,
-    response: Response
+    request: Request
 ):
 
-    token = request.cookies.get(settings.session_cookie_name)
+    token = request.cookies.get(
+        settings.session_cookie_name
+    )
 
     if token:
+
         token_digest = hash_session_token(token)
 
         await delete_session(
             request.app.state.db,
             token_digest
         )
+
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
 
     response.delete_cookie(
         key=settings.session_cookie_name,
@@ -180,13 +204,13 @@ async def logout(
     return response
 
 
-# GET CURRENT LOGGED-IN USER
-@router.get(
-    "/me",
-    response_model=UserResponse
-)
+# CURRENT USER
+
+@router.get("/me")
 async def get_me(
     user=Depends(get_current_user)
 ):
 
-    return public_user(user)
+    return {
+        "user": public_user(user)
+    }
