@@ -5,43 +5,61 @@ from fastapi import FastAPI, Request, HTTPException
 from pymongo import AsyncMongoClient
 
 from app.config import settings
+from app.api.auth import router as auth_router
 
 
-# Manage database connection during application lifecycle
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    # Create MongoDB client
     client = AsyncMongoClient(
         settings.mongodb_uri,
         serverSelectionTimeoutMS=5000
     )
 
     try:
-        # Check whether MongoDB is reachable
+        # Test MongoDB connection
         await client.admin.command("ping")
 
-        # Store client and database in application state
         app.state.mongo_client = client
         app.state.db = client[settings.database_name]
 
+        # Create indexes for faster and safer queries
+        await app.state.db.users.create_index(
+            "emailNormalized",
+            unique=True
+        )
+
+        await app.state.db.sessions.create_index(
+            "tokenDigest",
+            unique=True
+        )
+
+        # Automatically remove expired sessions eventually
+        await app.state.db.sessions.create_index(
+            "expiresAt",
+            expireAfterSeconds=0
+        )
+
         print("MongoDB connected successfully!")
+        print("Database indexes created successfully!")
 
         yield
 
     finally:
-        # Close database connection when server stops
         await client.close()
         print("MongoDB connection closed.")
 
 
-# Create FastAPI application
 app = FastAPI(
     title=settings.app_name,
     description="AI-powered Academic Learning Assistant",
     version="1.0.0",
     lifespan=lifespan
 )
+
+
+# Register authentication endpoints
+app.include_router(auth_router)
 
 
 @app.get("/")
@@ -59,7 +77,6 @@ async def health_check():
     }
 
 
-# Check MongoDB connection
 @app.get("/health/db")
 async def database_health(request: Request):
 

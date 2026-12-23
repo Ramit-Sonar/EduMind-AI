@@ -14,10 +14,17 @@ class Settings(BaseSettings):
     mongodb_uri: str
     database_name: str = "edumind_ai"
 
-    # AI provider settings (we will use this later)
+    # AI settings
     groq_api_key: str | None = None
 
-    # Load values from the .env file
+    # Authentication settings
+    session_cookie_name: str = "edumind_session"
+    session_ttl_days: int = 7
+
+    # False for localhost development.
+    # Enable HTTPS and set this to true in production.
+    cookie_secure: bool = False
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -27,7 +34,6 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings():
-    # Create settings only once and reuse them
     return Settings()
 
 
