@@ -17,6 +17,13 @@ from app.services.pdf_service import extract_pdf_text
 
 from app.repositories.documents import save_extracted_text
 
+from app.services.embedding_service import (
+    generate_embeddings,
+    MODEL_NAME
+)
+
+from app.repositories.embeddings import save_chunk_embeddings
+
 import aiofiles
 from app.cloudinary_config import cloudinary
 import cloudinary.uploader
@@ -564,4 +571,139 @@ async def chunk_document(
         raise HTTPException(
             status_code=500,
             detail="Failed to create document chunks."
+        )
+
+@router.post("/{document_id}/embed")
+async def embed_document(
+    document_id: str,
+    request: Request,
+    current_user=Depends(get_current_user)
+):
+    db = request.app.state.db
+
+    # 1. Verify document ownership
+    document = await get_document_by_id(
+        db,
+        document_id,
+        current_user["_id"]
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    # 2. Check whether chunks exist
+    query = {
+        "documentId": document["_id"],
+        "userId": current_user["_id"]
+    }
+
+    total_chunks = await db.document_chunks.count_documents(query)
+
+    if total_chunks == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Create document chunks before generating embeddings."
+        )
+
+    await db.documents.update_one(
+        {"_id": document["_id"], "userId": current_user["_id"]},
+        {"$set": {"status": "embedding"}}
+    )
+
+    try:
+        cursor = db.document_chunks.find(query).sort("chunkIndex", 1)
+
+        batch = []
+        processed_chunks = 0
+
+        async def process_batch(chunk_batch):
+
+            texts = [
+                chunk["text"]
+                for chunk in chunk_batch
+            ]
+
+            # 3. Generate vectors without blocking the event loop
+            vectors = await run_in_threadpool(
+                generate_embeddings,
+                texts
+            )
+
+            # 4. Prepare vectors for MongoDB
+            chunk_embeddings = []
+
+            for chunk, vector in zip(chunk_batch, vectors):
+
+                chunk_embeddings.append({
+                    "_id": chunk["_id"],
+                    "embedding": vector,
+                    "embeddingModel": MODEL_NAME
+                })
+
+            # 5. Save generated vectors
+            await save_chunk_embeddings(
+                db,
+                chunk_embeddings
+            )
+
+        # Process chunks in batches of 32
+        async for chunk in cursor:
+
+            batch.append(chunk)
+
+            if len(batch) == 32:
+
+                await process_batch(batch)
+
+                processed_chunks += len(batch)
+                batch = []
+
+        # Process remaining chunks
+        if batch:
+
+            await process_batch(batch)
+
+            processed_chunks += len(batch)
+
+        # 6. Update document status
+        await db.documents.update_one(
+            {"_id": document["_id"], "userId": current_user["_id"]},
+            {
+                "$set": {
+                    "status": "embedded",
+                    "totalEmbeddings": processed_chunks,
+                    "embeddingModel": MODEL_NAME,
+                    "embeddingDimension": 384
+                }
+            }
+        )
+
+        return {
+            "message": "Document embeddings generated successfully.",
+            "documentId": document_id,
+            "totalChunks": processed_chunks,
+            "embeddingModel": MODEL_NAME,
+            "embeddingDimension": 384,
+            "status": "embedded"
+        }
+
+    except Exception:
+
+        logger.exception(
+            "Embedding generation failed for document %s",
+            document_id
+        )
+
+        # Allow the student to retry embedding generation
+        await db.documents.update_one(
+            {"_id": document["_id"], "userId": current_user["_id"]},
+            {"$set": {"status": "chunked"}}
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to generate document embeddings."
         )

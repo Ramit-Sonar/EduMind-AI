@@ -32,6 +32,9 @@ class DocumentModel(BaseModel):
         "uploaded",
         "processing",
         "ready",
+        "chunked",
+        "embedding",
+        "embedded",
         "failed"
     ] = "uploaded"
 
