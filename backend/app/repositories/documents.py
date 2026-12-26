@@ -73,3 +73,24 @@ async def delete_document(
     })
 
     return result.deleted_count == 1
+
+async def save_extracted_text(db, document_id, user_id, extracted_pages):
+
+    from bson import ObjectId
+    from datetime import datetime, timezone
+
+    result = await db.documents.update_one(
+        {
+            "_id": ObjectId(document_id),
+            "userId": user_id
+        },
+        {
+            "$set": {
+                "extractedPages": extracted_pages,
+                "status": "ready",
+                "processedAt": datetime.now(timezone.utc)
+            }
+        }
+    )
+
+    return result.modified_count == 1

@@ -1,6 +1,17 @@
 from pathlib import Path
 from uuid import uuid4
 
+import tempfile
+from pathlib import Path
+
+import cloudinary.utils
+
+from starlette.concurrency import run_in_threadpool
+
+from app.services.pdf_service import extract_pdf_text
+
+from app.repositories.documents import save_extracted_text
+
 import aiofiles
 from app.cloudinary_config import cloudinary
 import cloudinary.uploader
@@ -375,3 +386,102 @@ async def remove_document(
     return {
         "message": "Document deleted successfully"
     }
+
+@router.post("/{document_id}/process")
+async def process_document(
+    document_id: str,
+    request: Request,
+    current_user=Depends(get_current_user)
+):
+
+    db = request.app.state.db
+
+    # Step 1: Find the document owned by this student
+    document = await get_document_by_id(
+        db,
+        document_id,
+        current_user["_id"]
+    )
+
+    if not document:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    # Step 2: Mark document as processing
+    await db.documents.update_one(
+        {"_id": document["_id"], "userId": current_user["_id"]},
+        {"$set": {"status": "processing"}}
+    )
+
+    try:
+
+        # Step 3: Generate authenticated Cloudinary URL
+        download_url = cloudinary.utils.private_download_url(
+            document["cloudinaryPublicId"],
+            "pdf",
+            resource_type="image",
+            type="authenticated",
+            expires_at=int(__import__("time").time()) + 300
+        )
+
+        # Step 4: Download PDF temporarily
+        import httpx
+
+        async with httpx.AsyncClient(timeout=60) as client:
+
+            response = await client.get(download_url)
+
+            response.raise_for_status()
+
+            pdf_content = response.content
+
+        # Step 5: Save downloaded PDF temporarily
+        with tempfile.TemporaryDirectory() as temp_dir:
+
+            temp_pdf_path = Path(temp_dir) / "document.pdf"
+
+            temp_pdf_path.write_bytes(pdf_content)
+
+            # Step 6: Extract text using PyMuPDF
+            extracted_pages = await run_in_threadpool(
+                extract_pdf_text,
+                str(temp_pdf_path)
+            )
+
+        # Step 7: Save extracted text in MongoDB
+        await save_extracted_text(
+            db,
+            document["_id"],
+            current_user["_id"],
+            extracted_pages
+        )
+
+        return {
+            "message": "PDF processed successfully",
+            "documentId": document_id,
+            "totalPages": len(extracted_pages),
+            "status": "ready"
+        }
+
+    except Exception as error:
+
+        await db.documents.update_one(
+            {
+                "_id": document["_id"],
+                "userId": current_user["_id"]
+            },
+            {
+                "$set": {
+                    "status": "failed",
+                    "processingError": str(error)
+                }
+            }
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="PDF processing failed. Please check the backend logs."
+        )
