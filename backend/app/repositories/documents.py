@@ -9,23 +9,23 @@ async def create_document(
     db,
     user_id: ObjectId,
     original_filename: str,
-    stored_filename: str,
-    storage_path: str,
+    cloudinary_url: str,
+    cloudinary_public_id: str,
     file_size: int
 ):
-
     document = DocumentModel(
         userId=user_id,
         originalFilename=original_filename,
-        storedFilename=stored_filename,
-        storagePath=storage_path,
+        cloudinaryUrl=cloudinary_url,
+        cloudinaryPublicId=cloudinary_public_id,
+        resourceType="image",
+        accessType="authenticated",
         contentType="application/pdf",
         sizeBytes=file_size,
         status="uploaded",
         createdAt=datetime.now(timezone.utc)
     )
 
-    # Convert validated model into MongoDB dictionary.
     document_data = document.model_dump(by_alias=True)
 
     result = await db.documents.insert_one(document_data)
@@ -35,18 +35,14 @@ async def create_document(
     return document_data
 
 
-async def get_user_documents(
-    db,
-    user_id: ObjectId
-):
+async def get_user_documents(db, user_id: ObjectId):
+    cursor = (
+        db.documents
+        .find({"userId": user_id})
+        .sort("createdAt", -1)
+    )
 
-    cursor = db.documents.find({
-        "userId": user_id
-    }).sort("createdAt", -1)
-
-    documents = await cursor.to_list(length=100)
-
-    return documents
+    return await cursor.to_list(length=100)
 
 
 async def get_document_by_id(
@@ -54,7 +50,6 @@ async def get_document_by_id(
     document_id: str,
     user_id: ObjectId
 ):
-
     if not ObjectId.is_valid(document_id):
         return None
 
@@ -69,7 +64,6 @@ async def delete_document(
     document_id: str,
     user_id: ObjectId
 ):
-
     if not ObjectId.is_valid(document_id):
         return False
 

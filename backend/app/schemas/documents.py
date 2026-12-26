@@ -2,7 +2,6 @@ from pydantic import BaseModel
 
 
 class DocumentResponse(BaseModel):
-
     id: str
     originalFilename: str
     contentType: str
@@ -12,21 +11,17 @@ class DocumentResponse(BaseModel):
 
 
 class DocumentUploadResponse(BaseModel):
-
     message: str
     document: DocumentResponse
 
 
 class DocumentListResponse(BaseModel):
-
     documents: list[DocumentResponse]
 
 
 class DocumentDetailResponse(BaseModel):
-
     document: DocumentResponse
 
 
 class DocumentDeleteResponse(BaseModel):
-
     message: str

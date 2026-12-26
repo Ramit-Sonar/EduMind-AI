@@ -2,6 +2,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import aiofiles
+from app.cloudinary_config import cloudinary
+import cloudinary.uploader
 
 from fastapi import (
     APIRouter,
@@ -13,12 +15,7 @@ from fastapi import (
     status
 )
 
-from app.schemas.documents import (
-    DocumentUploadResponse,
-    DocumentListResponse,
-    DocumentDetailResponse,
-    DocumentDeleteResponse
-)
+from starlette.concurrency import run_in_threadpool
 
 from app.security import get_current_user
 
@@ -29,6 +26,13 @@ from app.repositories.documents import (
     delete_document
 )
 
+from app.schemas.documents import (
+    DocumentUploadResponse,
+    DocumentListResponse,
+    DocumentDetailResponse,
+    DocumentDeleteResponse
+)
+
 
 router = APIRouter(
     prefix="/api/documents",
@@ -36,31 +40,21 @@ router = APIRouter(
 )
 
 
-# -----------------------------------------
-# STORAGE CONFIGURATION
-# -----------------------------------------
-
+# Temporary storage directory
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
-UPLOAD_DIR = BACKEND_DIR / "uploads" / "documents"
+TEMP_DIR = BACKEND_DIR / "temp_uploads"
 
+TEMP_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# Upload configuration
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
 
 CHUNK_SIZE = 1024 * 1024  # 1 MB
 
 
-# Create upload directory if it doesn't exist.
-
-UPLOAD_DIR.mkdir(
-    parents=True,
-    exist_ok=True
-)
-
-
-# -----------------------------------------
-# PUBLIC DOCUMENT RESPONSE
-# -----------------------------------------
-
+# Convert MongoDB document into safe API response
 def public_document(document):
 
     return {
@@ -73,9 +67,9 @@ def public_document(document):
     }
 
 
-# -----------------------------------------
-# UPLOAD PDF
-# -----------------------------------------
+# ==========================================
+# 1. UPLOAD PDF
+# ==========================================
 
 @router.post(
     "/upload",
@@ -88,116 +82,175 @@ async def upload_document(
     current_user=Depends(get_current_user)
 ):
 
-    # Get MongoDB database.
-    db = request.app.state.db
-
-    # Extract a safe original filename.
-    original_filename = Path(
-        (file.filename or "").replace("\\", "/")
-    ).name
-
-    # Check PDF extension.
-    if Path(original_filename).suffix.lower() != ".pdf":
-
-        await file.close()
-
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF files are allowed"
-        )
-
-    # Generate a unique server-side filename.
-    stored_filename = f"{uuid4().hex}.pdf"
-
-    file_path = UPLOAD_DIR / stored_filename
-
-    total_size = 0
+    temp_path = None
+    cloudinary_public_id = None
 
     try:
 
-        # Read first chunk.
-        first_chunk = await file.read(CHUNK_SIZE)
+        # ----------------------------------
+        # STEP 1: Validate filename
+        # ----------------------------------
 
-        # Reject empty files.
-        if not first_chunk:
+        original_filename = Path(
+            (file.filename or "").replace("\\", "/")
+        ).name
 
+        if not original_filename.lower().endswith(".pdf"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only PDF files are allowed"
+            )
+
+
+        # ----------------------------------
+        # STEP 2: Create temporary file
+        # ----------------------------------
+
+        temp_filename = f"{uuid4().hex}.pdf"
+
+        temp_path = TEMP_DIR / temp_filename
+
+        total_size = 0
+
+        first_chunk = True
+
+
+        # ----------------------------------
+        # STEP 3: Read and validate PDF
+        # ----------------------------------
+
+        async with aiofiles.open(temp_path, "wb") as output:
+
+            while True:
+
+                chunk = await file.read(CHUNK_SIZE)
+
+                if not chunk:
+                    break
+
+                total_size += len(chunk)
+
+                # Check file size
+                if total_size > MAX_FILE_SIZE:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="PDF must not exceed 20 MB"
+                    )
+
+                # Check PDF signature
+                if first_chunk:
+
+                    if not chunk.startswith(b"%PDF-"):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Invalid PDF file"
+                        )
+
+                    first_chunk = False
+
+                await output.write(chunk)
+
+
+        # Reject empty file
+        if total_size == 0:
             raise HTTPException(
                 status_code=400,
                 detail="Uploaded file is empty"
             )
 
-        # Check PDF signature.
-        if not first_chunk.startswith(b"%PDF-"):
 
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid PDF file"
-            )
+        # ----------------------------------
+        # STEP 4: Upload to Cloudinary
+        # ----------------------------------
 
-        # Save PDF in chunks.
-        async with aiofiles.open(
-            file_path,
-            "wb"
-        ) as output_file:
+        cloudinary_result = await run_in_threadpool(
+            cloudinary.uploader.upload,
+            str(temp_path),
+            resource_type="image",
+            type="authenticated",
+            asset_folder="edumind-ai/documents",
+            public_id=uuid4().hex,
+            overwrite=False,
+            allowed_formats=["pdf"]
+        )
 
-            chunk = first_chunk
+        cloudinary_public_id = cloudinary_result["public_id"]
 
-            while chunk:
+        cloudinary_url = cloudinary_result["secure_url"]
 
-                total_size += len(chunk)
 
-                # Enforce 20 MB limit.
-                if total_size > MAX_FILE_SIZE:
+        # ----------------------------------
+        # STEP 5: Save information in MongoDB
+        # ----------------------------------
 
-                    raise HTTPException(
-                        status_code=413,
-                        detail="PDF size must not exceed 20 MB"
-                    )
+        db = request.app.state.db
 
-                await output_file.write(chunk)
-
-                chunk = await file.read(CHUNK_SIZE)
-
-        # Save PDF metadata in MongoDB.
         document = await create_document(
             db=db,
             user_id=current_user["_id"],
             original_filename=original_filename,
-            stored_filename=stored_filename,
-            storage_path=f"uploads/documents/{stored_filename}",
+            cloudinary_url=cloudinary_url,
+            cloudinary_public_id=cloudinary_public_id,
             file_size=total_size
         )
+
+
+        # ----------------------------------
+        # STEP 6: Return success response
+        # ----------------------------------
 
         return {
             "message": "PDF uploaded successfully",
             "document": public_document(document)
         }
 
+
     except HTTPException:
-
-        # Remove partially uploaded file.
-        file_path.unlink(missing_ok=True)
-
         raise
 
-    except Exception:
 
-        # Remove file if database insertion or upload fails.
-        file_path.unlink(missing_ok=True)
+    except Exception as error:
+
+        # If Cloudinary succeeded but MongoDB failed,
+        # remove the Cloudinary asset to avoid orphan files.
+
+        if cloudinary_public_id:
+
+            try:
+                await run_in_threadpool(
+                    cloudinary.uploader.destroy,
+                    cloudinary_public_id,
+                    resource_type="image",
+                    type="authenticated",
+                    invalidate=True
+                )
+
+            except Exception:
+                # Log this error in production.
+                pass
 
         raise HTTPException(
             status_code=500,
-            detail="Failed to upload PDF"
+            detail="PDF upload failed. Please try again."
         )
 
+
     finally:
+
+        # ----------------------------------
+        # STEP 7: Delete temporary file
+        # ----------------------------------
+
+        if temp_path and temp_path.exists():
+
+            temp_path.unlink(missing_ok=True)
 
         await file.close()
 
 
-# -----------------------------------------
-# LIST USER DOCUMENTS
-# -----------------------------------------
+# ==========================================
+# 2. GET ALL USER DOCUMENTS
+# ==========================================
 
 @router.get(
     "/",
@@ -208,8 +261,10 @@ async def list_documents(
     current_user=Depends(get_current_user)
 ):
 
+    db = request.app.state.db
+
     documents = await get_user_documents(
-        request.app.state.db,
+        db,
         current_user["_id"]
     )
 
@@ -221,9 +276,9 @@ async def list_documents(
     }
 
 
-# -----------------------------------------
-# GET SINGLE DOCUMENT
-# -----------------------------------------
+# ==========================================
+# 3. GET SINGLE DOCUMENT
+# ==========================================
 
 @router.get(
     "/{document_id}",
@@ -235,8 +290,10 @@ async def get_document(
     current_user=Depends(get_current_user)
 ):
 
+    db = request.app.state.db
+
     document = await get_document_by_id(
-        request.app.state.db,
+        db,
         document_id,
         current_user["_id"]
     )
@@ -253,9 +310,9 @@ async def get_document(
     }
 
 
-# -----------------------------------------
-# DELETE DOCUMENT
-# -----------------------------------------
+# ==========================================
+# 4. DELETE DOCUMENT
+# ==========================================
 
 @router.delete(
     "/{document_id}",
@@ -269,7 +326,7 @@ async def remove_document(
 
     db = request.app.state.db
 
-    # Find document belonging to current user.
+    # Find only the document owned by this user
     document = await get_document_by_id(
         db,
         document_id,
@@ -283,17 +340,37 @@ async def remove_document(
             detail="Document not found"
         )
 
-    file_path = UPLOAD_DIR / document["storedFilename"]
 
-    # Delete physical PDF.
-    file_path.unlink(missing_ok=True)
+    # Delete asset from Cloudinary
+    result = await run_in_threadpool(
+        cloudinary.uploader.destroy,
+        document["cloudinaryPublicId"],
+        resource_type=document["resourceType"],
+        type=document["accessType"],
+        invalidate=True
+    )
 
-    # Delete MongoDB metadata.
-    await delete_document(
+    if result.get("result") not in ("ok", "not found"):
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not delete document from cloud storage"
+        )
+
+
+    # Delete metadata from MongoDB
+    deleted = await delete_document(
         db,
         document_id,
         current_user["_id"]
     )
+
+    if not deleted:
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not delete document record"
+        )
 
     return {
         "message": "Document deleted successfully"

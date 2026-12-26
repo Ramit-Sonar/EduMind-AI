@@ -1,25 +1,25 @@
 from functools import lru_cache
-
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-
     app_name: str = "EduMind AI"
-
     app_env: str = "development"
 
     mongodb_uri: str
-
     database_name: str = "edumind_ai"
 
     groq_api_key: str | None = None
 
+    # Session configuration
     session_cookie_name: str = "edumind_session"
-
     session_ttl_days: int = 7
-
     cookie_secure: bool = False
+
+    # Cloudinary configuration
+    cloudinary_cloud_name: str
+    cloudinary_api_key: str
+    cloudinary_api_secret: str
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -30,7 +30,6 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings():
-
     return Settings()
 
 

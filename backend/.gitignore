@@ -1,25 +1,103 @@
-# Environment variables
-.env
 
-# Virtual environment
+# ==========================================
+# ENVIRONMENT VARIABLES & SECRETS
+# ==========================================
+.env
+.env.*
+!.env.example
+
+# ==========================================
+# PYTHON VIRTUAL ENVIRONMENTS
+# ==========================================
 .venv/
 venv/
+env/
+ENV/
 
-# Python cache
+# ==========================================
+# PYTHON CACHE & COMPILED FILES
+# ==========================================
 __pycache__/
 *.py[cod]
+*$py.class
+*.so
 
-# Uploaded files
+# ==========================================
+# PYTHON PACKAGING
+# ==========================================
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+pip-wheel-metadata/
+
+# ==========================================
+# UPLOADED & TEMPORARY FILES
+# ==========================================
 uploads/*
-
-# Keep uploads directory
 !uploads/.gitkeep
 
-# IDE
-.vscode/
+temp_uploads/*
+!temp_uploads/.gitkeep
 
-# Test cache
+# ==========================================
+# GENAI / MACHINE LEARNING CACHE
+# ==========================================
+.cache/
+.cache/huggingface/
+.cache/torch/
+models/
+checkpoints/
+
+# ==========================================
+# VECTOR DATABASE / INDEX FILES
+# ==========================================
+faiss_index/
+vector_store/
+chroma_db/
+*.faiss
+*.index
+
+# ==========================================
+# LOGS
+# ==========================================
+*.log
+logs/
+
+# ==========================================
+# TESTING & COVERAGE
+# ==========================================
 .pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
 
-uploads/*
-!uploads/.gitkeep
+# ==========================================
+# IDE & EDITORS
+# ==========================================
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# ==========================================
+# JUPYTER NOTEBOOKS
+# ==========================================
+.ipynb_checkpoints/
+
+# ==========================================
+# DATABASE & LOCAL DATA
+# ==========================================
+*.sqlite3
+*.db
+
+# ==========================================
+# OPERATING SYSTEM
+# ==========================================
+Thumbs.db
+desktop.ini

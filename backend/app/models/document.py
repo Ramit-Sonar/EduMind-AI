@@ -16,17 +16,23 @@ class DocumentModel(BaseModel):
 
     original_filename: str = Field(alias="originalFilename")
 
-    stored_filename: str = Field(alias="storedFilename")
+    cloudinary_url: str = Field(alias="cloudinaryUrl")
 
-    storage_path: str = Field(alias="storagePath")
+    cloudinary_public_id: str = Field(alias="cloudinaryPublicId")
+
+    resource_type: str = Field(alias="resourceType")
+
+    access_type: str = Field(alias="accessType")
 
     content_type: str = Field(alias="contentType")
 
-    size_bytes: int = Field(
-        alias="sizeBytes",
-        gt=0
-    )
+    size_bytes: int = Field(alias="sizeBytes", gt=0)
 
-    status: Literal["uploaded", "processing", "ready", "failed"] = "uploaded"
+    status: Literal[
+        "uploaded",
+        "processing",
+        "ready",
+        "failed"
+    ] = "uploaded"
 
     created_at: datetime = Field(alias="createdAt")
