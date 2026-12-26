@@ -7,6 +7,15 @@ from app.services.chunk_service import create_document_chunks
 from app.repositories.chunks import save_document_chunks
 from app.services.vector_store import create_vector_index
 
+from app.services.answer_service import generate_answer
+from app.schemas.documents import RetrievalRequest
+
+from app.services.retrieval_service import search_faiss_index
+
+from app.services.embedding_service import generate_embeddings
+
+from bson import ObjectId
+
 import tempfile
 from pathlib import Path
 
@@ -800,4 +809,261 @@ async def index_document(
         raise HTTPException(
             status_code=500,
             detail="Failed to create the FAISS vector index."
+        )
+
+@router.post("/{document_id}/search")
+async def search_document(
+    document_id: str,
+    body: RetrievalRequest,
+    request: Request,
+    current_user=Depends(get_current_user)
+):
+
+    db = request.app.state.db
+
+    # 1. Verify document ownership
+    document = await get_document_by_id(
+        db,
+        document_id,
+        current_user["_id"]
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    # 2. Check whether FAISS indexing is completed
+    if document.get("status") != "indexed":
+        raise HTTPException(
+            status_code=409,
+            detail="Create the FAISS index before searching."
+        )
+
+    try:
+
+        # 3. Convert student's question into an embedding
+        question_embeddings = await run_in_threadpool(
+            generate_embeddings,
+            [body.question]
+        )
+
+        query_embedding = question_embeddings[0]
+
+        # 4. Search the selected document's FAISS index
+        faiss_results = await run_in_threadpool(
+            search_faiss_index,
+            str(document["_id"]),
+            query_embedding,
+            body.top_k
+        )
+
+        if not faiss_results:
+            return {
+                "question": body.question,
+                "totalResults": 0,
+                "results": []
+            }
+
+        # 5. Convert MongoDB chunk IDs into ObjectIds
+        chunk_ids = [
+            ObjectId(item["chunkId"])
+            for item in faiss_results
+        ]
+
+        # 6. Fetch matching chunks from MongoDB
+        cursor = db.document_chunks.find({
+            "_id": {"$in": chunk_ids},
+            "documentId": document["_id"],
+            "userId": current_user["_id"]
+        })
+
+        chunks = await cursor.to_list(length=len(chunk_ids))
+
+        # 7. MongoDB $in does not guarantee result order.
+        # Reorder chunks according to FAISS similarity ranking.
+        chunks_by_id = {
+            str(chunk["_id"]): chunk
+            for chunk in chunks
+        }
+
+        results = []
+
+        for item in faiss_results:
+
+            chunk = chunks_by_id.get(item["chunkId"])
+
+            if not chunk:
+                continue
+
+            results.append({
+                "chunkId": str(chunk["_id"]),
+                "chunkIndex": chunk["chunkIndex"],
+                "pageNumber": chunk["pageNumber"],
+                "text": chunk["text"],
+                "similarityScore": round(item["score"], 4)
+            })
+
+        # 8. Return retrieved information
+        return {
+            "question": body.question,
+            "totalResults": len(results),
+            "results": results
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+
+        logger.exception(
+            "Document retrieval failed for %s",
+            document_id
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to retrieve relevant document content."
+        )
+
+@router.post("/{document_id}/ask")
+async def ask_document(
+    document_id: str,
+    body: RetrievalRequest,
+    request: Request,
+    current_user=Depends(get_current_user)
+):
+
+    db = request.app.state.db
+
+    # 1. Verify document ownership
+    document = await get_document_by_id(
+        db,
+        document_id,
+        current_user["_id"]
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    # 2. Check whether document is indexed
+    if document.get("status") != "indexed":
+        raise HTTPException(
+            status_code=409,
+            detail="Document must be indexed before asking questions."
+        )
+
+    try:
+
+        # 3. Convert student's question into an embedding
+        question_embeddings = await run_in_threadpool(
+            generate_embeddings,
+            [body.question]
+        )
+
+        query_embedding = question_embeddings[0]
+
+        # 4. Retrieve relevant chunks from FAISS
+        faiss_results = await run_in_threadpool(
+            search_faiss_index,
+            str(document["_id"]),
+            query_embedding,
+            body.top_k
+        )
+
+        if not faiss_results:
+            return {
+                "question": body.question,
+                "answer": (
+                    "I could not find relevant information "
+                    "in your uploaded document."
+                ),
+                "sources": []
+            }
+
+        # 5. Fetch original chunk content from MongoDB
+        chunk_ids = [
+            ObjectId(item["chunkId"])
+            for item in faiss_results
+        ]
+
+        cursor = db.document_chunks.find({
+            "_id": {"$in": chunk_ids},
+            "documentId": document["_id"],
+            "userId": current_user["_id"]
+        })
+
+        chunks = await cursor.to_list(
+            length=len(chunk_ids)
+        )
+
+        # 6. Preserve FAISS relevance order
+        chunks_by_id = {
+            str(chunk["_id"]): chunk
+            for chunk in chunks
+        }
+
+        retrieved_chunks = []
+
+        for item in faiss_results:
+
+            chunk = chunks_by_id.get(item["chunkId"])
+
+            if chunk:
+                retrieved_chunks.append({
+                    "chunkId": str(chunk["_id"]),
+                    "chunkIndex": chunk["chunkIndex"],
+                    "pageNumber": chunk["pageNumber"],
+                    "text": chunk["text"],
+                    "similarityScore": round(
+                        item["score"], 4
+                    )
+                })
+
+        if not retrieved_chunks:
+            raise HTTPException(
+                status_code=404,
+                detail="No matching document chunks found."
+            )
+
+        # 7. Generate answer using Groq
+        answer = await generate_answer(
+            body.question,
+            retrieved_chunks
+        )
+
+        # 8. Prepare source references
+        sources = [
+            {
+                "chunkId": chunk["chunkId"],
+                "pageNumber": chunk["pageNumber"],
+                "similarityScore": chunk["similarityScore"]
+            }
+            for chunk in retrieved_chunks
+        ]
+
+        # 9. Return final response
+        return {
+            "question": body.question,
+            "answer": answer,
+            "sources": sources
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+
+        logger.exception(
+            "AI question answering failed for document %s",
+            document_id
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to generate an answer."
         )

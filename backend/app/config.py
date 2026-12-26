@@ -1,3 +1,4 @@
+
 from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -6,10 +7,13 @@ class Settings(BaseSettings):
     app_name: str = "EduMind AI"
     app_env: str = "development"
 
+    # MongoDB configuration
     mongodb_uri: str
     database_name: str = "edumind_ai"
 
+    # Groq AI configuration
     groq_api_key: str | None = None
+    groq_model: str = "openai/gpt-oss-120b"
 
     # Session configuration
     session_cookie_name: str = "edumind_session"
