@@ -55,6 +55,7 @@ checkpoints/
 # ==========================================
 faiss_index/
 vector_store/
+vector_indexes/
 chroma_db/
 *.faiss
 *.index

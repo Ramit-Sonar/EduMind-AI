@@ -5,6 +5,7 @@ import logging
 
 from app.services.chunk_service import create_document_chunks
 from app.repositories.chunks import save_document_chunks
+from app.services.vector_store import create_vector_index
 
 import tempfile
 from pathlib import Path
@@ -706,4 +707,97 @@ async def embed_document(
         raise HTTPException(
             status_code=500,
             detail="Failed to generate document embeddings."
+        )
+
+@router.post("/{document_id}/index")
+async def index_document(
+    document_id: str,
+    request: Request,
+    current_user=Depends(get_current_user)
+):
+    db = request.app.state.db
+
+    # 1. Verify document ownership
+    document = await get_document_by_id(
+        db,
+        document_id,
+        current_user["_id"]
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    query = {
+        "documentId": document["_id"],
+        "userId": current_user["_id"]
+    }
+
+    try:
+
+        # 2. Retrieve embedded chunks from MongoDB
+        cursor = db.document_chunks.find(query).sort(
+            "chunkIndex", 1
+        )
+
+        chunks = await cursor.to_list(length=None)
+
+        if not chunks:
+            raise HTTPException(
+                status_code=409,
+                detail="Generate embeddings before creating the FAISS index."
+            )
+
+        # 3. Check that all chunks have embeddings
+        if any(not chunk.get("embedding") for chunk in chunks):
+            raise HTTPException(
+                status_code=409,
+                detail="Some chunks are missing embeddings."
+            )
+
+        # 4. Build and save FAISS index
+        result = await run_in_threadpool(
+            create_vector_index,
+            chunks,
+            document_id
+        )
+
+        # 5. Update document status
+        await db.documents.update_one(
+            {
+                "_id": document["_id"],
+                "userId": current_user["_id"]
+            },
+            {
+                "$set": {
+                    "status": "indexed",
+                    "totalVectors": result["totalVectors"],
+                    "vectorDimension": result["dimension"]
+                }
+            }
+        )
+
+        return {
+            "message": "FAISS vector index created successfully.",
+            "documentId": document_id,
+            "totalVectors": result["totalVectors"],
+            "vectorDimension": result["dimension"],
+            "status": "indexed"
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+
+        logger.exception(
+            "FAISS indexing failed for document %s",
+            document_id
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to create the FAISS vector index."
         )

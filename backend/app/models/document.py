@@ -35,6 +35,7 @@ class DocumentModel(BaseModel):
         "chunked",
         "embedding",
         "embedded",
+        "indexed",
         "failed"
     ] = "uploaded"
 
