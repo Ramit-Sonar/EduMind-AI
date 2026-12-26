@@ -1,6 +1,11 @@
 from pathlib import Path
 from uuid import uuid4
 
+import logging
+
+from app.services.chunk_service import create_document_chunks
+from app.repositories.chunks import save_document_chunks
+
 import tempfile
 from pathlib import Path
 
@@ -49,6 +54,8 @@ router = APIRouter(
     prefix="/api/documents",
     tags=["Documents"]
 )
+
+logger = logging.getLogger(__name__)
 
 
 # Temporary storage directory
@@ -484,4 +491,77 @@ async def process_document(
         raise HTTPException(
             status_code=500,
             detail="PDF processing failed. Please check the backend logs."
+        )
+
+
+@router.post("/{document_id}/chunk")
+async def chunk_document(
+    document_id: str,
+    request: Request,
+    current_user=Depends(get_current_user)
+):
+
+    db = request.app.state.db
+
+    # 1. Find document and verify ownership
+    document = await get_document_by_id(
+        db,
+        document_id,
+        current_user["_id"]
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    # 2. Get previously extracted PDF text
+    extracted_pages = document.get("extractedPages", [])
+
+    if not extracted_pages:
+        raise HTTPException(
+            status_code=409,
+            detail="Extract PDF text before creating chunks."
+        )
+
+    try:
+
+        # 3. Divide extracted text into chunks
+        chunks = create_document_chunks(extracted_pages)
+
+        if not chunks:
+            raise HTTPException(
+                status_code=422,
+                detail="No readable text available for chunking."
+            )
+
+        # 4. Save chunks in MongoDB
+        total_chunks = await save_document_chunks(
+            db,
+            document_id,
+            current_user["_id"],
+            chunks
+        )
+
+        return {
+            "message": "Document chunking completed successfully.",
+            "documentId": document_id,
+            "totalPages": len(extracted_pages),
+            "totalChunks": total_chunks,
+            "status": "chunked"
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception(
+            "Document chunking failed: %s",
+            document_id
+        )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to create document chunks."
         )
