@@ -6,6 +6,7 @@ from pymongo import AsyncMongoClient
 
 from app.config import settings
 from app.api.auth import router as auth_router
+from app.api.documents import router as documents_router
 
 
 @asynccontextmanager
@@ -39,6 +40,11 @@ async def lifespan(app: FastAPI):
             expireAfterSeconds=0
         )
 
+        await app.state.db.documents.create_index(
+        [("userId", 1), ("createdAt", -1)]
+        )
+
+
         print("MongoDB connected successfully!")
         print("Database indexes created successfully!")
 
@@ -69,6 +75,7 @@ app.add_middleware(
 
 # Register authentication routes.
 app.include_router(auth_router)
+app.include_router(documents_router)
 
 
 @app.get("/")

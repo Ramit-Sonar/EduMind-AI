@@ -20,3 +20,6 @@ uploads/*
 
 # Test cache
 .pytest_cache/
+
+uploads/*
+!uploads/.gitkeep
